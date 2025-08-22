@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Redis ElastiCache Cluster for Toyota Console Admin
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+Resources:
+  RedisSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Redis cluster
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          SourceSecurityGroupId:
+            Fn::ImportValue: !Sub ${EnvironmentName}-BACKEND-EC2-SG
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RedisSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: Subnet group for Redis cluster
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-2
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-3
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis-subnet-group
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RedisParameterGroup:
+    Type: AWS::ElastiCache::ParameterGroup
+    Properties:
+      CacheParameterGroupFamily: redis7
+      Description: Parameter group for Redis cluster
+      Properties:
+        maxmemory-policy: volatile-lru
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis-param-group
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RedisCluster:
+    Type: AWS::ElastiCache::CacheCluster
+    Properties:
+      ClusterName: !Sub ${EnvironmentName}-redis
+      Engine: redis
+      EngineVersion: "7.0"
+      CacheNodeType: cache.t3.micro
+      NumCacheNodes: 1
+      VpcSecurityGroupIds:
+        - !Ref RedisSecurityGroup
+      CacheSubnetGroupName: !Ref RedisSubnetGroup
+      CacheParameterGroupName: !Ref RedisParameterGroup
+      Port: 6379
+      PreferredMaintenanceWindow: sun:05:00-sun:06:00
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+Outputs:
+  RedisEndpoint:
+    Description: Redis endpoint address
+    Value: !GetAtt RedisCluster.RedisEndpoint.Address
+    Export:
+      Name: !Sub ${EnvironmentName}-REDIS-ENDPOINT
+
+  RedisPort:
+    Description: Redis port
+    Value: !GetAtt RedisCluster.RedisEndpoint.Port
+    Export:
+      Name: !Sub ${EnvironmentName}-REDIS-PORT
+
+  RedisSecurityGroupId:
+    Description: Security Group ID for Redis cluster
+    Value: !Ref RedisSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-REDIS-SG

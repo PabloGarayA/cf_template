@@ -1,0 +1,188 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: VPC Endpoints para Consola Toyota (privados y con SG controlado)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: toyota-consola-dev
+    Description: Nombre de ambiente
+
+  ProjectName:
+    Type: String
+    Default: Toyota-Consola
+    Description: Tag de proyecto
+
+  TeamName:
+    Type: String
+    Default: DevOps
+    Description: Tag de equipo
+
+  SourceRepo:
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+    Description: Tag de origen
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde se crean los endpoints
+
+  PrivateSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets privadas de la VPC (al menos 2)
+
+  EndpointSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: SG existente que controlará acceso a los endpoints
+
+Resources:
+  VPCEndpointS3:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      VpcEndpointType: Gateway
+      RouteTableIds: []
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: "*"
+            Resource: "*"
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpce-s3
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  VPCEndpointDynamoDB:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.dynamodb
+      VpcEndpointType: Gateway
+      RouteTableIds: []
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpce-dynamodb
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  VPCEndpointSecretsManager:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.secretsmanager
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnets
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpce-secrets
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  VPCEndpointSSM:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ssm
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnets
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpce-ssm
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  VPCEndpointLogs:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.logs
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnets
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpce-logs
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  VPCEndpointKMS:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.kms
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnets
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpce-kms
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+Outputs:
+  S3EndpointId:
+    Value: !Ref VPCEndpointS3
+    Export:
+      Name: !Sub ${EnvironmentName}-VPCE-S3
+
+  DynamoDBEndpointId:
+    Value: !Ref VPCEndpointDynamoDB
+    Export:
+      Name: !Sub ${EnvironmentName}-VPCE-DYNAMODB
+
+  SecretsManagerEndpointId:
+    Value: !Ref VPCEndpointSecretsManager
+    Export:
+      Name: !Sub ${EnvironmentName}-VPCE-SECRETS
+
+  SSMEndpointId:
+    Value: !Ref VPCEndpointSSM
+    Export:
+      Name: !Sub ${EnvironmentName}-VPCE-SSM
+
+  LogsEndpointId:
+    Value: !Ref VPCEndpointLogs
+    Export:
+      Name: !Sub ${EnvironmentName}-VPCE-LOGS
+
+  KMSEndpointId:
+    Value: !Ref VPCEndpointKMS
+    Export:
+      Name: !Sub ${EnvironmentName}-VPCE-KMS

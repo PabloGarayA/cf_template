@@ -1,0 +1,44 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Bucket S3 para archivos estáticos del frontend
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Description: Nombre del ambiente para generar el nombre del bucket
+
+Resources:
+  FrontendStaticBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${EnvironmentName}-frontend-static"
+      AccessControl: Private
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  FrontendStaticBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendStaticBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: "s3:GetObject"
+            Resource: !Sub "arn:aws:s3:::${FrontendStaticBucket}/*"
+
+Outputs:
+  FrontendStaticBucketName:
+    Description: Nombre del bucket S3 para archivos estáticos
+    Value: !Ref FrontendStaticBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-FRONTEND-STATIC-BUCKET"

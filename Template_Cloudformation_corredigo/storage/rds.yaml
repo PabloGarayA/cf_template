@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Aurora MySQL cluster para Consola (VPC de BD separada, usando SG/Subnets/KMS existentes)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: toyota-consola-dev
+    Description: Nombre de ambiente (e.g., toyota-consola-dev)
+
+  ProjectName:
+    Type: String
+    Default: Toyota-Consola
+    Description: Tag de proyecto
+
+  TeamName:
+    Type: String
+    Default: DevOps
+    Description: Tag de equipo
+
+  SourceRepo:
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+    Description: Tag de origen
+
+  VpcIdDb:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde vive la base de datos (ej. vpc-06d54aef594f8ce16)
+
+  DbSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets privadas de la VPC de BD (lista, mínimo 2 AZ)
+
+  DbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: SG existente que permitirá acceso a Aurora (desde App VPC via Core Network)
+
+  KmsDbArn:
+    Type: String
+    Default: arn:aws:kms:us-east-1:805650043665:key/a5370220-5026-4fe3-806b-20a51ce490d9
+    Description: CMK de KMS para cifrar Aurora (tfsmxsubprod-database-extkey)
+
+  DBEngineVersion:
+    Type: String
+    Default: "8.0.mysql_aurora.3.06.0"
+    Description: Versión de Aurora MySQL (compat MySQL 8.x). Ajusta según política de versión.
+
+  DBInstanceClass:
+    Type: String
+    Default: db.r6g.large
+    AllowedPattern: ^db\..+$
+    Description: Clase de instancia para los writer/reader (provisionado)
+
+  DBName:
+    Type: String
+    Default: tsfmrefactor
+    Description: Nombre lógico de la BD
+
+  MasterUsername:
+    Type: String
+    NoEcho: true
+    Default: admin
+    Description: Usuario administrador (usa Secrets en prod)
+
+  MasterUserPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: Password administrador (usa Secrets en prod)
+
+  BackupRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 35
+    Description: Retención de backups automáticos (días)
+
+  EnablePerformanceInsights:
+    Type: String
+    AllowedValues: [true, false]
+    Default: true
+    Description: Habilitar Performance Insights
+
+  PerformanceInsightsKmsKeyId:
+    Type: String
+    Default: arn:aws:kms:us-east-1:805650043665:key/4febca6a-98cc-4b57-9251-923fcd24638f
+    Description: KMS para Performance Insights (puede ser el de “secrets”)
+
+Resources:
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnet group para Aurora (VPC BD)
+      SubnetIds: !Ref DbSubnets
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-rds-subnet-group
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Family: aurora-mysql8.0
+      Description: Param group base (ajusta si necesitas cambios específicos)
+      Parameters:
+        character_set_server: utf8mb4
+        collation_server: utf8mb4_0900_ai_ci
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-pg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBClusterParameterGroup:
+    Type: AWS::RDS::DBClusterParameterGroup
+    Properties:
+      Family: aurora-mysql8.0
+      Description: Cluster param group base
+      Parameters:
+        time_zone: UTC
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-cpg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBCluster:
+    Type: AWS::RDS::DBCluster
+    Properties:
+      Engine: aurora-mysql
+      EngineVersion: !Ref DBEngineVersion
+      DatabaseName: !Ref DBName
+      MasterUsername: !Ref MasterUsername
+      MasterUserPassword: !Ref MasterUserPassword
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VpcSecurityGroupIds:
+        - !Ref DbSecurityGroupId
+      DBClusterParameterGroupName: !Ref DBClusterParameterGroup
+      StorageEncrypted: true
+      KmsKeyId: !Ref KmsDbArn
+      BackupRetentionPeriod: !Ref BackupRetentionDays
+      PreferredBackupWindow: 06:00-07:00
+      PreferredMaintenanceWindow: sun:05:00-sun:06:00
+      DeletionProtection: true
+      CopyTagsToSnapshot: true
+      EnableCloudwatchLogsExports:
+        - error
+        - general
+        - slowquery
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-cluster
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBInstanceWriter:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref DBCluster
+      DBInstanceClass: !Ref DBInstanceClass
+      DBParameterGroupName: !Ref DBParameterGroup
+      Engine: aurora-mysql
+      PubliclyAccessible: false
+      PerformanceInsightsEnabled: !Ref EnablePerformanceInsights
+      PerformanceInsightsKMSKeyId: !If
+        - IsPIEnabled
+        - !Ref PerformanceInsightsKmsKeyId
+        - !Ref AWS::NoValue
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-writer
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBInstanceReader:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref DBCluster
+      DBInstanceClass: !Ref DBInstanceClass
+      DBParameterGroupName: !Ref DBParameterGroup
+      Engine: aurora-mysql
+      PubliclyAccessible: false
+      PerformanceInsightsEnabled: !Ref EnablePerformanceInsights
+      PerformanceInsightsKMSKeyId: !If
+        - IsPIEnabled
+        - !Ref PerformanceInsightsKmsKeyId
+        - !Ref AWS::NoValue
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-reader
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+Conditions:
+  IsPIEnabled: 
+    Fn::Equals: [!Ref EnablePerformanceInsights, "true"]
+
+Outputs:
+  DBClusterArn:
+    Description: ARN del cluster Aurora
+    Value: !Ref DBCluster
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-CLUSTER-ARN
+
+  DBClusterEndpoint:
+    Description: Endpoint writer del cluster
+    Value: !GetAtt DBCluster.Endpoint.Address
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-CLUSTER-ENDPOINT
+
+  DBReaderEndpoint:
+    Description: Endpoint reader del cluster
+    Value: !GetAtt DBCluster.ReadEndpoint.Address
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-READER-ENDPOINT

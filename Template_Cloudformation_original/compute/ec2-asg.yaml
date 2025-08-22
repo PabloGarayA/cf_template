@@ -1,0 +1,255 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: EC2 instances with Launch Template, Session Manager, CodeDeploy agent and .NET Core
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: tripp-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: tripp-dev
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: tripp-dev.git
+
+  InstanceType:
+    Description: EC2 instance type
+    Type: String
+    Default: t3.micro
+
+  ImageId:
+    Description: AMI ID for Amazon Linux 2
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+
+  MinSize:
+    Description: Minimum number of instances in ASG
+    Type: Number
+    Default: 2
+
+  MaxSize:
+    Description: Maximum number of instances in ASG
+    Type: Number
+    Default: 4
+
+  DesiredCapacity:
+    Description: Desired number of instances in ASG
+    Type: Number
+    Default: 2
+
+  ScaleUpThreshold:
+    Description: CPU utilization threshold for scaling up
+    Type: Number
+    Default: 70
+
+  ScaleDownThreshold:
+    Description: CPU utilization threshold for scaling down
+    Type: Number
+    Default: 30
+
+Resources:
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/service-role/AWSCodeDeployRole
+      Path: /
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-asg-role
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Path: /
+      Roles:
+        - !Ref EC2Role
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-asg-instance-profile
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref EC2InstanceProfile
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Update system
+            yum update -y
+
+            # Install CodeDeploy Agent
+            yum install -y ruby wget
+            cd /home/ec2-user
+            wget https://aws-codedeploy-${AWS::Region}.s3.amazonaws.com/latest/install
+            chmod +x ./install
+            ./install auto
+
+            # Install .NET Core
+            rpm -Uvh https://packages.microsoft.com/config/centos/7/packages-microsoft-prod.rpm
+            yum install -y dotnet-sdk-6.0
+
+            # Install SSM agent
+            yum install -y amazon-ssm-agent
+            systemctl enable amazon-ssm-agent
+            systemctl start amazon-ssm-agent
+
+        SecurityGroupIds:
+          - !Ref EC2SecurityGroup
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-app-instance
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+          - ResourceType: volume
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-app-volume
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+
+  EC2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for EC2 instances
+      VpcId: !ImportValue 
+        Fn::Sub: ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-ec2-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Application Load Balancer
+      VpcId: !ImportValue 
+        Fn::Sub: ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-alb-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub ${EnvironmentName}-asg
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: !Ref MinSize
+      MaxSize: !Ref MaxSize
+      DesiredCapacity: !Ref DesiredCapacity
+      VPCZoneIdentifier: 
+        - !ImportValue 
+          Fn::Sub: ${EnvironmentName}-PRIVATE-SUBNET-1
+        - !ImportValue 
+          Fn::Sub: ${EnvironmentName}-PRIVATE-SUBNET-2
+        - !ImportValue 
+          Fn::Sub: ${EnvironmentName}-PRIVATE-SUBNET-3
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-asg-instance
+          PropagateAtLaunch: true
+        - Key: Project
+          Value: !Ref ProjectName
+          PropagateAtLaunch: true
+        - Key: Team
+          Value: !Ref TeamName
+          PropagateAtLaunch: true
+        - Key: Source
+          Value: !Ref SourceRepo
+          PropagateAtLaunch: true
+
+  CPUScaleUpPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: !Ref ScaleUpThreshold
+
+Outputs:
+  AutoScalingGroupName:
+    Description: Name of Auto Scaling Group
+    Value: !Ref AutoScalingGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-ASG-NAME
+
+  EC2SecurityGroupId:
+    Description: Security Group ID for EC2 instances
+    Value: !Ref EC2SecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-EC2-SG
+
+  ALBSecurityGroupId:
+    Description: Security Group ID for ALB
+    Value: !Ref ALBSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-ALB-SG

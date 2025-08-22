@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WordPress Deployment Pipeline</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h1 {
+            color: #232F3E;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>WordPress to GoDaddy Deployment Pipeline</h1>
+        <div class="mermaid">
+            graph LR
+                subgraph "Bitbucket Pipeline"
+                    Dev[Developer] -->|Push| Repo[Bitbucket Repository]
+                    Repo -->|Trigger| Pipeline[bitbucket-pipelines.yml]
+                    Pipeline -->|Step 1| Build[Build & Validate]
+                    Build -->|Step 2| Test[Run Tests]
+                    Test -->|Step 3| Deploy[Deploy to GoDaddy]
+                end
+
+                subgraph "Deployment Steps"
+                    Deploy -->|Option 1| SFTP[SFTP Transfer]
+                    Deploy -->|Option 2| SSH[SSH Connection]
+                    SFTP -->|Upload| Server[GoDaddy Server]
+                    SSH -->|Sync| Server
+                end
+
+                Server -->|Host| WP[WordPress Site]
+
+                classDef pipeline fill:#2684FF,stroke:#0052CC,stroke-width:2px,color:white;
+                classDef server fill:#FF8C00,stroke:#D97008,stroke-width:2px,color:white;
+                classDef dev fill:#36B37E,stroke:#006644,stroke-width:2px,color:white;
+                class Pipeline,Build,Test,Deploy pipeline;
+                class Server,WP server;
+                class Dev dev;
+        </div>
+    </div>
+    <script>
+        mermaid.initialize({
+            startOnLoad: true,
+            theme: 'default',
+            securityLevel: 'loose',
+            flowchart: {
+                useMaxWidth: true,
+                htmlLabels: true,
+                curve: 'basis'
+            }
+        });
+    </script>
+</body>
+</html>

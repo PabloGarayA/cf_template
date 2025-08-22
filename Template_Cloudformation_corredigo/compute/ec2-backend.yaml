@@ -1,0 +1,213 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Backend EC2 ASG (reutiliza SG/InstanceProfile/KMS existentes y se registra al TG pasado por parámetro)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: toyota-consola-dev
+    Description: Environment name (e.g., toyota-consola-dev)
+
+  ProjectName:
+    Type: String
+    Default: Toyota-Consola
+    Description: Project name for tagging
+
+  TeamName:
+    Type: String
+    Default: DevOps
+    Description: Team name for tagging
+
+  SourceRepo:
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+    Description: Source repository for tagging
+
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues: [t3.medium, t3.large, t3.xlarge]
+    Description: Backend EC2 instance type
+
+  ImageId:
+    Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+    Description: Amazon Linux 2 AMI via SSM
+
+  MinSize:
+    Type: Number
+    Default: 1
+    Description: Minimum number of instances in ASG
+
+  MaxSize:
+    Type: Number
+    Default: 3
+    Description: Maximum number of instances in ASG
+
+  DesiredCapacity:
+    Type: Number
+    Default: 1
+    Description: Desired number of instances in ASG
+
+  VpcIdApp:
+    Type: AWS::EC2::VPC::Id
+    Description: Existing VPC for App/EC2
+
+  PrivateSubnetsApp:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Existing private subnets for the ASG
+
+  AppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Existing SG to attach to EC2 instances
+
+  InstanceProfileName:
+    Type: String
+    Default: tfsmx-cf-consola-profile
+    Description: Existing Instance Profile name for EC2 instances
+
+  KeyPairName:
+    Type: "AWS::EC2::KeyPair::KeyName"
+    Default: tfsmxsubprod-dne-network-virginia
+    Description: Existing EC2 KeyPair name
+
+  KmsEbsArn:
+    Type: String
+    Default: arn:aws:kms:us-east-1:805650043665:key/bc65e985-9b11-4159-ba0e-6fb461469f66
+    Description: KMS CMK ARN for EBS encryption
+
+  EbsVolumeSizeGiB:
+    Type: Number
+    Default: 30
+    Description: Root volume size in GiB
+
+  AppTargetGroupArn:
+    Type: String
+    Description: Target Group ARN where the ASG will register its instances
+
+Resources:
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub ${EnvironmentName}-backend-lt
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+
+        IamInstanceProfile:
+          Name: !Ref InstanceProfileName
+
+        KeyName: !Ref KeyPairName
+
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: !Ref EbsVolumeSizeGiB
+              VolumeType: gp3
+              Encrypted: true
+              KmsKeyId: !Ref KmsEbsArn
+              DeleteOnTermination: true
+
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            Groups:
+              - !Ref AppSecurityGroupId
+            DeleteOnTermination: true
+
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+
+            yum update -y
+
+            # Asegurar SSM (suele venir en AL2)
+            systemctl enable amazon-ssm-agent || true
+            systemctl start amazon-ssm-agent || true
+
+            # Instalar nginx para health checks/smoke
+            amazon-linux-extras enable nginx1
+            yum install -y nginx
+            cat >/usr/share/nginx/html/index.html <<'EOF'
+            {"status":"ok","service":"backend","env":"${EnvironmentName}"}
+            EOF
+            cat >/usr/share/nginx/html/health <<'EOF'
+            ok
+            EOF
+            systemctl enable nginx
+            systemctl start nginx
+
+            # End
+
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-backend-ec2
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+          - ResourceType: volume
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-backend-ebs
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub ${EnvironmentName}-backend-asg
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: !Ref MinSize
+      MaxSize: !Ref MaxSize
+      DesiredCapacity: !Ref DesiredCapacity
+
+      VPCZoneIdentifier: !Ref PrivateSubnetsApp
+
+      TargetGroupARNs:
+        - !Ref AppTargetGroupArn
+
+      HealthCheckType: EC2
+      HealthCheckGracePeriod: 60
+
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-backend-ec2
+          PropagateAtLaunch: true
+        - Key: Project
+          Value: !Ref ProjectName
+          PropagateAtLaunch: true
+        - Key: Team
+          Value: !Ref TeamName
+          PropagateAtLaunch: true
+        - Key: Source
+          Value: !Ref SourceRepo
+          PropagateAtLaunch: true
+
+  CPUScaleTargetTracking:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 70
+
+Outputs:
+  AutoScalingGroupName:
+    Description: Name of Backend Auto Scaling Group
+    Value: !Ref AutoScalingGroup
+
+  LaunchTemplateId:
+    Description: Launch Template Id
+    Value: !Ref LaunchTemplate

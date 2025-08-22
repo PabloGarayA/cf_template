@@ -1,0 +1,255 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Aurora MySQL RDS Cluster for Toyota Console Admin
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  DBName:
+    Description: Database name
+    Type: String
+    Default: toyotadb
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+Resources:
+  DBSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${EnvironmentName}/rds/credentials
+      Description: Credentials for RDS Aurora cluster
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username": "admin", "dbname": "${DBName}", "port": 3306}'
+        GenerateStringKey: "password"
+        PasswordLength: 16
+        ExcludeCharacters: '"@/\'
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-db-secret
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for RDS Aurora cluster
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId:
+            Fn::ImportValue: !Sub ${EnvironmentName}-BACKEND-EC2-SG
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-rds-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnet group for RDS Aurora cluster
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-2
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-3
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-rds-subnet-group
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBCluster:
+    Type: AWS::RDS::DBCluster
+    DependsOn: DBSecret
+    Properties:
+      Engine: aurora-mysql
+      EngineVersion: "8.0"
+      DatabaseName: !Ref DBName
+      MasterUsername: !Join ['', ['{{resolve:secretsmanager:', !Ref DBSecret, ':SecretString:username}}' ]]
+      MasterUserPassword: !Join ['', ['{{resolve:secretsmanager:', !Ref DBSecret, ':SecretString:password}}' ]]
+      DBClusterIdentifier: !Sub ${EnvironmentName}-aurora-cluster
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VpcSecurityGroupIds:
+        - !Ref DBSecurityGroup
+      BackupRetentionPeriod: 7
+      PreferredBackupWindow: "03:00-04:00"
+      PreferredMaintenanceWindow: "sun:04:00-sun:05:00"
+      Port: 3306
+      StorageEncrypted: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-cluster
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  DBInstance:
+    Type: AWS::RDS::DBInstance
+    DependsOn: DBCluster
+    Properties:
+      Engine: aurora-mysql
+      DBInstanceClass: db.t3.medium
+      DBClusterIdentifier: !Ref DBCluster
+      DBInstanceIdentifier: !Sub ${EnvironmentName}-aurora-instance-1
+      PubliclyAccessible: false
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-aurora-instance-1
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  UpdateSecretFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: DBCluster
+    Properties:
+      Handler: index.handler
+      Role: !GetAtt UpdateSecretRole.Arn
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          import json
+
+          def handler(event, context):
+              try:
+                  if event['RequestType'] in ['Create', 'Update']:
+                      secrets = boto3.client('secretsmanager')
+                      cluster_endpoint = event['ResourceProperties']['ClusterEndpoint']
+                      secret_id = event['ResourceProperties']['SecretId']
+                      
+                      # Obtener el secreto actual
+                      secret = secrets.get_secret_value(SecretId=secret_id)
+                      secret_dict = json.loads(secret['SecretString'])
+                      
+                      # Actualizar el host
+                      secret_dict['host'] = cluster_endpoint
+                      
+                      # Actualizar el secreto
+                      secrets.put_secret_value(
+                          SecretId=secret_id,
+                          SecretString=json.dumps(secret_dict)
+                      )
+                      
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                  else:
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+              except Exception as e:
+                  print(e)
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {})
+      Runtime: python3.9
+      Timeout: 60
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-update-secret-function
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  UpdateSecretRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: UpdateSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:PutSecretValue
+                Resource: !Ref DBSecret
+
+  UpdateSecretCustomResource:
+    Type: Custom::UpdateSecret
+    DependsOn: [DBCluster, UpdateSecretFunction]
+    Properties:
+      ServiceToken: !GetAtt UpdateSecretFunction.Arn
+      ClusterEndpoint: !GetAtt DBCluster.Endpoint.Address
+      SecretId: !Ref DBSecret
+
+Outputs:
+  ClusterEndpoint:
+    Description: Cluster endpoint address
+    Value: !GetAtt DBCluster.Endpoint.Address
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-ENDPOINT
+
+  ClusterPort:
+    Description: Cluster port
+    Value: !GetAtt DBCluster.Endpoint.Port
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-PORT
+
+  DBName:
+    Description: Database name
+    Value: !Ref DBName
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-DBNAME
+
+  DBSecurityGroupId:
+    Description: Security Group ID for RDS cluster
+    Value: !Ref DBSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-SG
+
+  DBSubnetGroupName:
+    Description: Subnet group name for RDS cluster
+    Value: !Ref DBSubnetGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-SUBNET-GROUP
+
+  SecretARN:
+    Description: ARN of the RDS Secret
+    Value: !Ref DBSecret
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-SECRET-ARN

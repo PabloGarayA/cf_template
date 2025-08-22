@@ -1,0 +1,128 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: WAF para proteger CloudFront con CAPTCHA y Bot Control
+
+Resources:
+  WAFCloudFrontWebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: CloudFrontWebACL
+      Description: WAF Web ACL para CloudFront
+      Scope: CLOUDFRONT
+      CaptchaConfig:
+        ImmunityTimeProperty:
+          ImmunityTime: 60
+      DefaultAction:
+        Allow: {}
+      Rules:
+        - Name: CaptchaProtection
+          Priority: 0
+          Action:
+            Captcha: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 2000
+              AggregateKeyType: IP
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: cf-captcha-protection
+
+        # - Name: CaptchaRootOnly
+        #   Priority: 1
+        #   Action:
+        #     Captcha: {}
+        #   Statement:
+        #     ByteMatchStatement:
+        #       FieldToMatch:
+        #         UriPath: {}
+        #       PositionalConstraint: EXACTLY
+        #       SearchString: "/"
+        #       TextTransformations:
+        #         - Priority: 0
+        #           Type: NONE
+        #   VisibilityConfig:
+        #     SampledRequestsEnabled: true
+        #     CloudWatchMetricsEnabled: true
+        #     MetricName: captcha-root-path
+
+        # - Name: CaptchaForgetPasswordPath
+        #   Priority: 2
+        #   Action:
+        #     Captcha: {}
+        #   Statement:
+        #     ByteMatchStatement:
+        #       FieldToMatch:
+        #         UriPath: {}
+        #       PositionalConstraint: STARTS_WITH
+        #       SearchString: "/Usuarios/ForgetPassword"
+        #       TextTransformations:
+        #         - Priority: 0
+        #           Type: NONE
+        #   VisibilityConfig:
+        #     SampledRequestsEnabled: true
+        #     CloudWatchMetricsEnabled: true
+        #     MetricName: captcha-forgetpassword-path
+
+        # - Name: CaptchaResetPasswordPath
+        #   Priority: 3
+        #   Action:
+        #     Captcha: {}
+        #   Statement:
+        #     ByteMatchStatement:
+        #       FieldToMatch:
+        #         UriPath: {}
+        #       PositionalConstraint: STARTS_WITH
+        #       SearchString: "/Usuarios/ResetPassword"
+        #       TextTransformations:
+        #         - Priority: 0
+        #           Type: NONE
+        #   VisibilityConfig:
+        #     SampledRequestsEnabled: true
+        #     CloudWatchMetricsEnabled: true
+        #     MetricName: captcha-resetpassword-path
+
+        # - Name: CaptchaCreatePasswordPath
+        #   Priority: 4
+        #   Action:
+        #     Captcha: {}
+        #   Statement:
+        #     ByteMatchStatement:
+        #       FieldToMatch:
+        #         UriPath: {}
+        #       PositionalConstraint: STARTS_WITH
+        #       SearchString: "/Usuarios/CreatePassword"
+        #       TextTransformations:
+        #         - Priority: 0
+        #           Type: NONE
+        #   VisibilityConfig:
+        #     SampledRequestsEnabled: true
+        #     CloudWatchMetricsEnabled: true
+        #     MetricName: captcha-createpassword-path
+
+        - Name: BotControlRule
+          Priority: 5
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesBotControlRuleSet
+              ManagedRuleGroupConfigs:
+                - AWSManagedRulesBotControlRuleSet:
+                    InspectionLevel: TARGETED
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: bot-control-rule
+
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: cloudfront-web-acl
+
+Outputs:
+  WAFCloudFrontWebACLArn:
+    Description: ARN del WAF WebACL para CloudFront
+    Value: !GetAtt WAFCloudFrontWebACL.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-WAF-CLOUDFRONT-WEBACL-ARN"

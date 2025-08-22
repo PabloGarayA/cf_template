@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Network Load Balancer interno para Backend (privado, cross-zone, TG con health HTTP)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: toyota-consola-dev
+    Description: Nombre del ambiente
+
+  ProjectName:
+    Type: String
+    Default: Toyota-Consola
+    Description: Tag de proyecto
+
+  TeamName:
+    Type: String
+    Default: DevOps
+    Description: Tag de equipo
+
+  SourceRepo:
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+    Description: Tag de origen
+
+  VpcIdApp:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC de la aplicación (EC2/Lambdas)
+
+  PrivateSubnetsApp:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets privadas donde vivirá el NLB
+
+Resources:
+  BackendNLB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub ${EnvironmentName}-backend-nlb
+      Type: network
+      Scheme: internal
+      Subnets: !Ref PrivateSubnetsApp
+      LoadBalancerAttributes:
+        - Key: load_balancing.cross_zone.enabled
+          Value: "true"
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-backend-nlb
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${EnvironmentName}-backend-tg
+      TargetType: instance
+      Port: 80
+      Protocol: TCP
+      VpcId: !Ref VpcIdApp
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPort: "80"
+      HealthCheckPath: /api/health
+      HealthyThresholdCount: 3
+      UnhealthyThresholdCount: 3
+      HealthCheckIntervalSeconds: 30
+      Matcher:
+        HttpCode: "200-399"
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: "20"
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-backend-tg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  BackendListenerTcp80:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref BackendNLB
+      Port: 80
+      Protocol: TCP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-backend-listener-80
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+Outputs:
+  NetworkLoadBalancerArn:
+    Description: ARN del NLB
+    Value: !Ref BackendNLB
+    Export:
+      Name: !Sub ${EnvironmentName}-NLB-ARN
+
+  NetworkLoadBalancerDNS:
+    Description: DNS del NLB
+    Value: !GetAtt BackendNLB.DNSName
+    Export:
+      Name: !Sub ${EnvironmentName}-NLB-DNS
+
+  BackendTargetGroupArn:
+    Description: ARN del Target Group del backend
+    Value: !Ref BackendTargetGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-BACKEND-TG-ARN

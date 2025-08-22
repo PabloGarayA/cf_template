@@ -1,0 +1,278 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Private API Gateway with VPC Link for Toyota Console Admin
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+  WafAclArn:
+    Description: ARN of the WAF Web ACL
+    Type: String
+
+  LambdaAuthorizerArn:
+    Description: ARN of the Lambda Authorizer
+    Type: String
+
+  StageName:
+    Description: Stage name for deployment
+    Type: String
+    Default: dev
+
+Resources:
+  # IAM Role para CloudWatch Logs
+  ApiGatewayCloudWatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs
+      Path: /
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # CloudWatch Log Group
+  ApiGatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/${EnvironmentName}-private-api
+      RetentionInDays: 30
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # Account Settings para habilitar CloudWatch
+  ApiGatewayAccountConfig:
+    Type: AWS::ApiGateway::Account
+    DependsOn: ApiGatewayCloudWatchRole
+    Properties:
+      CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
+
+  # VPC Link para conectar API Gateway con el NLB
+  VPCLink:
+    Type: AWS::ApiGateway::VpcLink
+    Properties:
+      Name: !Sub ${EnvironmentName}-vpclink
+      TargetArns:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-NLB-ARN
+      Description: VPC Link for private API Gateway
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpclink
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+  # API Gateway Principal
+  PrivateAPI:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub ${EnvironmentName}-private-api
+      Description: Private API Gateway for Toyota Console Admin
+      EndpointConfiguration:
+        Types:
+          - PRIVATE
+        VpcEndpointIds:
+          - Fn::ImportValue: !Sub ${EnvironmentName}-APIGW-ENDPOINT-ID
+      Policy:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: execute-api:Invoke
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:SourceVpc:
+                  Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+                aws:SourceVpce:
+                  Fn::ImportValue: !Sub ${EnvironmentName}-APIGW-ENDPOINT-ID
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-private-api
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  # Validador para requerir encabezados
+  RequestValidator:
+    Type: AWS::ApiGateway::RequestValidator
+    Properties:
+      RestApiId: !Ref PrivateAPI
+      Name: RequireAuthHeaderValidator
+      ValidateRequestBody: false
+      ValidateRequestParameters: true
+
+  # Authorizer para validación JWT
+  ApiGatewayAuthorizer:
+    Type: AWS::ApiGateway::Authorizer
+    DependsOn: PrivateAPI
+    Properties:
+      Name: !Sub ${EnvironmentName}-jwt-authorizer
+      RestApiId: !Ref PrivateAPI
+      Type: TOKEN
+      AuthorizerUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaAuthorizerArn}/invocations
+      IdentitySource: method.request.header.Authorization
+      AuthorizerResultTtlInSeconds: 300
+
+  # Permiso para que API Gateway invoque el Lambda Authorizer
+  ApiGatewayAuthorizerPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: PrivateAPI
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref LambdaAuthorizerArn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${PrivateAPI}/authorizers/*
+
+  # Asociación del WAF con el API Gateway
+  ApiGatewayWafAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    DependsOn: [PrivateAPI, APIStage]
+    Properties:
+      ResourceArn: !Sub arn:aws:apigateway:${AWS::Region}::/restapis/${PrivateAPI}/stages/${StageName}
+      WebACLArn: !Ref WafAclArn
+
+  # Proxy resource para todas las peticiones
+  ProxyResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref PrivateAPI
+      ParentId: !GetAtt PrivateAPI.RootResourceId
+      PathPart: "{proxy+}"
+
+  # API Key
+  ApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    DependsOn: APIStage
+    Properties:
+      Name: toyota-consola-key
+      Description: API Key for Toyota Consola Backend
+      Enabled: true
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # Usage Plan
+  UsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn: APIStage
+    Properties:
+      UsagePlanName: toyota-consola-usage-plan
+      Description: Usage plan for Toyota Consola Backend
+      ApiStages:
+        - ApiId: !Ref PrivateAPI
+          Stage: !Ref StageName
+      Throttle:
+        BurstLimit: 100
+        RateLimit: 50
+
+  # Usage Plan Key
+  UsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref ApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref UsagePlan
+
+  # Método ANY para el proxy
+  ProxyMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref PrivateAPI
+      ResourceId: !Ref ProxyResource
+      HttpMethod: ANY
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref ApiGatewayAuthorizer
+      RequestValidatorId: !Ref RequestValidator
+      ApiKeyRequired: true
+      Integration:
+        Type: HTTP_PROXY
+        IntegrationHttpMethod: ANY
+        Uri: !Sub
+          - http://${NLBDns}/{proxy}
+          - NLBDns:
+              Fn::ImportValue: !Sub ${EnvironmentName}-NLB-DNS
+        RequestParameters:
+          integration.request.path.proxy: method.request.path.proxy
+        ConnectionType: VPC_LINK
+        ConnectionId: !Ref VPCLink
+      RequestParameters:
+        method.request.path.proxy: true
+        method.request.header.Authorization: true
+
+  # Stage para la API
+  APIStage:
+    Type: AWS::ApiGateway::Stage
+    DependsOn: [ProxyMethod, ApiGatewayAccountConfig, ApiGatewayCloudWatchRole]
+    Properties:
+      RestApiId: !Ref PrivateAPI
+      DeploymentId: !Ref APIDeployment
+      StageName: !Ref StageName
+      MethodSettings:
+        - ResourcePath: /*
+          HttpMethod: '*'
+          MetricsEnabled: true
+          DataTraceEnabled: true
+          LoggingLevel: INFO
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiGatewayLogGroup.Arn
+        Format: '{ "requestId":"$context.requestId", "ip":"$context.identity.sourceIp", "userAgent":"$context.identity.userAgent", "requestTime":"$context.requestTime", "httpMethod":"$context.httpMethod", "resourcePath":"$context.resourcePath", "path":"$context.path", "status":"$context.status", "responseLatency":"$context.responseLatency", "integrationLatency":"$context.integration.latency", "error.message":"$context.error.message", "error.messageString":"$context.error.messageString", "error.responseType":"$context.error.responseType", "authorizer.error":"$context.authorizer.error", "authorizer.principalId":"$context.authorizer.principalId", "requestBody":"$context.requestBody", "responseBody":"$context.responseBody" }'
+
+  # Deployment inicial
+  APIDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: ProxyMethod
+    Properties:
+      RestApiId: !Ref PrivateAPI
+
+Outputs:
+  ApiGatewayId:
+    Description: ID del API Gateway
+    Value: !Ref PrivateAPI
+    Export:
+      Name: !Sub ${EnvironmentName}-api-gateway-id
+
+  ApiGatewayStageArn:
+    Description: ARN del stage del API Gateway
+    Value: !Sub arn:aws:apigateway:${AWS::Region}::/restapis/${PrivateAPI}/stages/${StageName}
+    Export:
+      Name: !Sub ${EnvironmentName}-api-gateway-stage-arn
+
+  ApiEndpoint:
+    Description: URL del API Gateway
+    Value: !Sub https://${PrivateAPI}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/
+    Export:
+      Name: !Sub ${EnvironmentName}-api-endpoint
+
+  ApiKeyValue:
+    Description: API Key Value (Usar este valor en el header x-api-key)
+    Value: !Ref ApiKey

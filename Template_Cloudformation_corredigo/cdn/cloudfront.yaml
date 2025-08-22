@@ -1,0 +1,80 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: CloudFront con behaviors para ALB y S3
+
+Parameters:
+  ALBEndpoint:
+    Type: String
+    Description: DNS del Application Load Balancer (frontend)
+  EnvironmentName:
+    Type: String
+    Description: Nombre del ambiente (dev, qa, prod)
+  WAFWebACLArn:
+    Type: String
+    Description: ARN del Web ACL de WAF para CloudFront
+
+Resources:
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: S3OriginAccessControl
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Origins:
+          - Id: S3Origin
+            DomainName: !Sub "${EnvironmentName}-frontend-static.s3.amazonaws.com"
+            S3OriginConfig: {}
+            OriginAccessControlId: !Ref CloudFrontOAC
+          - Id: ALBOrigin
+            DomainName: !Ref ALBEndpoint
+            CustomOriginConfig:
+              HTTPPort: 80
+              HTTPSPort: 443
+              OriginProtocolPolicy: http-only
+        DefaultCacheBehavior:
+          TargetOriginId: ALBOrigin
+          ViewerProtocolPolicy: allow-all
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachedMethods: [GET, HEAD, OPTIONS]
+          ForwardedValues:
+            QueryString: true
+            Headers: ["*"]
+            Cookies:
+              Forward: all
+        CacheBehaviors:
+          - PathPattern: "/static/*"
+            TargetOriginId: S3Origin
+            ViewerProtocolPolicy: allow-all
+            AllowedMethods: [GET, HEAD, OPTIONS]
+            CachedMethods: [GET, HEAD, OPTIONS]
+            ForwardedValues:
+              QueryString: false
+              Cookies:
+                Forward: none
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+        WebACLId: !Ref WAFWebACLArn
+
+Outputs:
+  CloudFrontDomainName:
+    Description: Dominio de la distribución de CloudFront
+    Value: !GetAtt CloudFrontDistribution.DomainName
+    Export:
+      Name: !Sub "${AWS::StackName}-CLOUDFRONT-DOMAIN"
+  CloudFrontDistributionId:
+    Description: ID de la distribución de CloudFront
+    Value: !Ref CloudFrontDistribution
+    Export:
+      Name: !Sub "${AWS::StackName}-CLOUDFRONT-ID"
+  CloudFrontOAC:
+    Description: Origin Access Control para acceso seguro a S3
+    Value: !Ref CloudFrontOAC
+    Export:
+      Name: !Sub "${AWS::StackName}-CLOUDFRONT-OAC"

@@ -1,0 +1,297 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Lambda Authorizer for JWT validation in Toyota Console Admin (Python 3.9, VPC, ZipFile inline, secretos por parámetros)
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  PrivateSubnetsApp:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets privadas donde corre la Lambda
+  AppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: SG existente para la Lambda (tráfico mínimo necesario)
+
+  Auth0Domain:
+    Type: String
+    Description: Auth0 DOMAIN (sin https://)
+  Auth0Audience:
+    Type: String
+    Description: Auth0 AUDIENCE
+  DbHost:
+    Type: String
+    Description: Host de MySQL/Aurora para validación de token
+  DbName:
+    Type: String
+    Description: Nombre de base de datos
+  DbUser:
+    Type: String
+    Description: Usuario de la base
+  DbPassword:
+    Type: String
+    NoEcho: true
+    Description: Password del usuario de la base (NoEcho)
+
+Resources:
+  LambdaAuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: !Sub ${EnvironmentName}-lambda-authorizer-policy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+
+  LambdaAuthorizer:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${EnvironmentName}-jwt-authorizer
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaAuthorizerRole.Arn
+      Code:
+        ZipFile: |
+          import os
+          import jwt
+          from jwt import PyJWKClient
+          import mysql.connector
+          from mysql.connector import pooling
+          import logging
+          import json
+          from functools import lru_cache
+
+          # Configuraciones
+          Domain = os.environ.get("VALUE_AUTH0_DOMAIN")
+          Audience = os.environ.get("VALUE_AUTH0_AUDIENCE")
+          Algorithms = ["RS256"]
+
+          # Configuración de logging
+          logging.basicConfig(
+              level=logging.INFO,
+              format='%(asctime)s [%(levelname)s] %(message)s',
+              force=True
+          )
+          logger = logging.getLogger()
+
+          # Configuración de base de datos
+          DB_CONFIG = {
+              'host': os.environ.get("DB_HOST"),
+              'user': os.environ.get("DB_USER"),
+              'password': os.environ.get("DB_PASSWORD"),
+              'database': os.environ.get("DB_NAME"),
+              'pool_name': 'auth_pool',
+              'pool_size': 5,
+              'pool_reset_session': True,
+              'connect_timeout': 3
+          }
+
+          # Inicialización del pool de conexiones
+          try:
+              connection_pool = pooling.MySQLConnectionPool(**DB_CONFIG)
+              logger.info("Connection pool created successfully")
+          except Exception as err:
+              logging.error(f"Error al crear el pool de conexiones: {err}")
+              connection_pool = None
+
+          @lru_cache(maxsize=1)
+          def get_jwks_client():
+              jwks_url = f"https://{Domain}/.well-known/jwks.json"
+              return PyJWKClient(jwks_url)
+
+          def lambda_handler(event, context):
+              try:
+                  logger.info(f"Inicio de validación para evento: {event}")
+                  method_arn = event.get("methodArn", "*")
+                  arn_parts = method_arn.split(':')
+                  api_gateway_arn_parts = arn_parts[5].split('/')
+
+                  http_method = api_gateway_arn_parts[2].upper()
+                  full_path = '/'.join(api_gateway_arn_parts[3:]).lower()
+                  normalized_path = full_path[4:] if full_path.startswith('api/') else full_path
+                  normalized_path = normalized_path.strip('/')
+
+                  PUBLIC_ENDPOINTS = {
+                      "GET": [
+                          "user/login",
+                          "user/istokenvalid",
+                          "user/resendemailpassword",
+                          "city/getallcitieswithdistributorsbystate",
+                          "distributor/getdistributorbylocation",
+                          "distributor/getdistributorbyddealercode",
+                          "policy/getallpolicies",
+                          "requestqueries/getrequestdocumentsbyexternalid",
+                          "requestqueries/gethistoryrequest",
+                          "requestqueries/detailrequestbyclientandrequestexternalid",
+                          "requestdocument/getdocumentdata",
+                          "requestdocument/getreceipturldata",
+                          "requestcalculation/getcalculationsbyrequestclient",
+                          "state/getstateswithdistributor",
+                          "tfsm/getdealerinfo",
+                          "token/getlastcodebyemail",
+                          "token/validatecreedentials"
+                      ],
+                      "POST": [
+                          "user/login",
+                          "user/sendtwofactorcode",
+                          "user/forgetpassword",
+                          "user/createpassword",
+                          "request/createrequest",
+                          "requestdocument/createdocumentlist",
+                          "userfcmtoken/createuserfcmtoken"
+                      ]
+                  }
+
+                  if http_method in PUBLIC_ENDPOINTS and normalized_path in PUBLIC_ENDPOINTS[http_method]:
+                      return generate_policy("public-access", "Allow", method_arn)
+
+                  token = extract_token(event)
+                  if not token:
+                      return deny_access(method_arn, "Token no proporcionado o inválido")
+
+                  try:
+                      jwt_payload = validate_jwt_token(token)
+                      user_id = jwt_payload.get("sub")
+                  except Exception as jwt_err:
+                      logger.error(f"Error validando JWT: {str(jwt_err)}")
+                      return deny_access(method_arn, "Token JWT inválido")
+
+                  try:
+                      if not is_token_valid_in_db(user_id, token):
+                          return deny_access(method_arn, "Token no válido en DB")
+                  except Exception as db_err:
+                      logger.error(f"Error validando en DB: {str(db_err)}")
+                      return deny_access(method_arn, "Error validando token")
+
+                  return generate_policy(user_id, "Allow", method_arn)
+
+              except Exception as e:
+                  logger.error(f"Error inesperado: {str(e)}", exc_info=True)
+                  return deny_access(method_arn, "Error interno")
+
+          def deny_access(resource, reason=""):
+              return generate_policy("anonymous", "Deny", resource)
+
+          def extract_token(event):
+              if not event or event.get("type") != "TOKEN":
+                  return None
+              auth_header = event.get("authorizationToken", "")
+              parts = auth_header.split()
+              if len(parts) == 2 and parts[0].lower() == "bearer":
+                  return parts[1]
+              return None
+
+          def validate_jwt_token(token):
+              public_key = get_public_key(token)
+              return jwt.decode(
+                  token,
+                  public_key,
+                  algorithms=Algorithms,
+                  audience=Audience,
+                  issuer=f"https://{Domain}/",
+                  options={
+                      "verify_signature": True,
+                      "verify_exp": True,
+                      "verify_iat": True,
+                      "verify_iss": True,
+                      "verify_aud": True,
+                  },
+              )
+
+          def get_public_key(token):
+              jwks_client = get_jwks_client()
+              return jwks_client.get_signing_key_from_jwt(token).key
+
+          def is_token_valid_in_db(user_id, token):
+              if not connection_pool:
+                  raise Exception("Pool de conexiones no disponible")
+              conn = None
+              try:
+                  conn = connection_pool.get_connection()
+                  cursor = conn.cursor(dictionary=True)
+                  cursor.execute("""
+                      SELECT 1 FROM AnyUserTokens
+                      WHERE UserId = %s 
+                        AND (CurrentToken = %s OR PreviousToken = %s)
+                        AND ExpirationDate > UTC_TIMESTAMP()
+                      LIMIT 1
+                  """, (user_id, token, token))
+                  return cursor.fetchone() is not None
+              except mysql.connector.Error as err:
+                  logger.error(f"Error MySQL: {err}")
+                  raise Exception("Error de base de datos")
+              finally:
+                  if conn and conn.is_connected():
+                      conn.close()
+
+          def generate_policy(principal_id, effect, resource):
+              return {
+                  "principalId": principal_id,
+                  "policyDocument": {
+                      "Version": "2012-10-17",
+                      "Statement": [{
+                          "Action": "execute-api:Invoke",
+                          "Effect": effect,
+                          "Resource": resource,
+                      }],
+                  },
+                  "context": {
+                      "message": "Acceso " + ("permitido" if effect == "Allow" else "denegado")
+                  }
+              }
+      Runtime: python3.9
+      Timeout: 30
+      MemorySize: 128
+      Layers:
+        - arn:aws:lambda:us-east-1:770693421928:layer:Klayers-p39-PyJWT:3
+        - arn:aws:lambda:us-east-1:770693421928:layer:Klayers-p39-mysql-connector-python:7
+      VpcConfig:
+        SecurityGroupIds: [ !Ref AppSecurityGroupId ]
+        SubnetIds: !Ref PrivateSubnetsApp
+      Environment:
+        Variables:
+          DB_HOST: !Ref DbHost
+          DB_NAME: !Ref DbName
+          DB_PASSWORD: !Ref DbPassword
+          DB_USER: !Ref DbUser
+          VALUE_AUTH0_AUDIENCE: !Ref Auth0Audience
+          VALUE_AUTH0_DOMAIN: !Ref Auth0Domain
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Project
+          Value: !Ref ProjectName
+
+Outputs:
+  LambdaAuthorizerArn:
+    Description: ARN of the Lambda Authorizer
+    Value: !GetAtt LambdaAuthorizer.Arn
+    Export:
+      Name: !Sub ${EnvironmentName}-lambda-authorizer-arn
+
+  LambdaAuthorizerName:
+    Description: Name of the Lambda Authorizer
+    Value: !Ref LambdaAuthorizer
+    Export:
+      Name: !Sub ${EnvironmentName}-lambda-authorizer-name

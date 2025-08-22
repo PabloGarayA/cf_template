@@ -1,0 +1,199 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: VPC Endpoints for Toyota Console Admin
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+Resources:
+  # VPC Endpoint para API Gateway
+  APIGatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.execute-api
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-2
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-3
+      SecurityGroupIds:
+        - !Ref APIGatewayEndpointSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-api-gateway-endpoint
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  # VPC Endpoint para RDS
+  RDSEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.rds
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-2
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-3
+      SecurityGroupIds:
+        - !Ref RDSEndpointSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-rds-endpoint
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  # VPC Endpoint para ElastiCache
+  ElastiCacheEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.elasticache
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-2
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-3
+      SecurityGroupIds:
+        - !Ref ElastiCacheEndpointSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-elasticache-endpoint
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  APIGatewayEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for API Gateway VPC Endpoint
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.0.0/16
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-apigw-endpoint-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RDSEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for RDS VPC Endpoint
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          CidrIp: 10.0.0.0/16
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-rds-endpoint-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  ElastiCacheEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for ElastiCache VPC Endpoint
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          CidrIp: 10.0.0.0/16
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-elasticache-endpoint-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+Outputs:
+  APIGatewayEndpointId:
+    Description: ID of the API Gateway VPC Endpoint
+    Value: !Ref APIGatewayEndpoint
+    Export:
+      Name: !Sub ${EnvironmentName}-APIGW-ENDPOINT-ID
+
+  APIGatewayEndpointSG:
+    Description: Security Group ID of the API Gateway VPC Endpoint
+    Value: !Ref APIGatewayEndpointSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-APIGW-ENDPOINT-SG
+
+  RDSEndpointId:
+    Description: ID of the RDS VPC Endpoint
+    Value: !Ref RDSEndpoint
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-ENDPOINT-ID
+
+  RDSEndpointSG:
+    Description: Security Group ID of the RDS VPC Endpoint
+    Value: !Ref RDSEndpointSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-RDS-ENDPOINT-SG
+
+  ElastiCacheEndpointId:
+    Description: ID of the ElastiCache VPC Endpoint
+    Value: !Ref ElastiCacheEndpoint
+    Export:
+      Name: !Sub ${EnvironmentName}-ELASTICACHE-ENDPOINT-ID
+
+  ElastiCacheEndpointSG:
+    Description: Security Group ID of the ElastiCache VPC Endpoint
+    Value: !Ref ElastiCacheEndpointSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-ELASTICACHE-ENDPOINT-SG

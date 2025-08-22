@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Redis ElastiCache (CME) para Toyota Console Admin – SG dedicado, subnets privadas, cifrado y AUTH
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+  VpcIdApp:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC de App/EC2/Lambdas (vpc-082ec49363bd3cc47)
+  PrivateSubnetsApp:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets privadas (mismas de App/ASG/Lambda)
+  AppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: SG existente del backend EC2 (p.ej. sg-049548c3004dad0d5)
+
+  RedisEngineVersion:
+    Type: String
+    Default: "7.1"
+  RedisNodeType:
+    Type: String
+    Default: cache.t4g.small
+  RedisNumShards:
+    Type: Number
+    Default: 2
+  RedisReplicasPerShard:
+    Type: Number
+    Default: 1
+  RedisAuthToken:
+    NoEcho: true
+    Type: String
+    MinLength: 16
+    Description: Token AUTH de Redis (16–128 chars). Guardar también en Secrets Manager.
+
+Resources:
+  RedisSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SG Redis (6379 solo desde App SG)
+      VpcId: !Ref VpcIdApp
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          SourceSecurityGroupId: !Ref AppSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RedisSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      CacheSubnetGroupName: !Sub "${EnvironmentName}-redis-subnets"
+      Description: Subnets privadas para Redis
+      SubnetIds: !Ref PrivateSubnetsApp
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis-subnet-group
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RedisParameterGroup:
+    Type: AWS::ElastiCache::ParameterGroup
+    Properties:
+      CacheParameterGroupFamily: redis7
+      Description: Parameter group for Redis CME
+      Properties:
+        maxmemory-policy: volatile-lru
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis-param-group
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  RedisReplicationGroup:
+    Type: AWS::ElastiCache::ReplicationGroup
+    Properties:
+      ReplicationGroupId: !Sub "${EnvironmentName}-redis"
+      ReplicationGroupDescription: !Sub "${EnvironmentName} Redis (Cluster Mode Enabled)"
+      Engine: redis
+      EngineVersion: !Ref RedisEngineVersion
+      CacheNodeType: !Ref RedisNodeType
+      CacheSubnetGroupName: !Ref RedisSubnetGroup
+      CacheParameterGroupName: !Ref RedisParameterGroup
+      SecurityGroupIds: [ !Ref RedisSecurityGroup ]
+      AtRestEncryptionEnabled: true
+      TransitEncryptionEnabled: true
+      AuthToken: !Ref RedisAuthToken
+      MultiAZEnabled: true
+      AutomaticFailoverEnabled: true
+      ClusterMode: enabled
+      NumNodeGroups: !Ref RedisNumShards         
+      ReplicasPerNodeGroup: !Ref RedisReplicasPerShard 
+      Port: 6379
+      PreferredMaintenanceWindow: sun:05:00-sun:06:00
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-redis
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+Outputs:
+  RedisPrimaryEndpoint:
+    Description: Endpoint primario (Configuration) del cluster Redis
+    Value: !GetAtt RedisReplicationGroup.ConfigurationEndPoint.Address
+    Export:
+      Name: !Sub ${EnvironmentName}-REDIS-ENDPOINT
+
+  RedisPort:
+    Description: Puerto de Redis
+    Value: 6379
+    Export:
+      Name: !Sub ${EnvironmentName}-REDIS-PORT
+
+  RedisSecurityGroupId:
+    Description: Security Group ID for Redis cluster
+    Value: !Ref RedisSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-REDIS-SG

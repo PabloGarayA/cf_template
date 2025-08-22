@@ -1,0 +1,280 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Recursos de mensajería y eventos para la aplicación
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Description: Nombre del ambiente
+
+Resources:
+  # Bus de eventos de EventBridge
+  NotificationEventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub "${EnvironmentName}-notification-bus"
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-notification-bus"
+
+  # Función Lambda para procesar notificaciones
+  NotificationProcessor:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${EnvironmentName}-notification-processor"
+      Handler: index.lambda_handler
+      Runtime: python3.9
+      Timeout: 30
+      MemorySize: 256
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import logging
+          from datetime import datetime
+
+          # Configuración de logging
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          SNS_PLATFORM_ARN = 'arn:aws:sns:us-east-1:529088256480:app/GCM/pushNotificationTFSM' 
+
+          # Función que encuentra o crea un endpoint
+          def get_or_create_endpoint(sns, token):
+              paginator = sns.get_paginator('list_endpoints_by_platform_application')
+              for page in paginator.paginate(PlatformApplicationArn=SNS_PLATFORM_ARN):
+                  for endpoint in page['Endpoints']:
+                      if endpoint['Attributes'].get('Token') == token:
+                          if endpoint['Attributes'].get('Enabled') != 'true':
+                              sns.set_endpoint_attributes(
+                                  EndpointArn=endpoint['EndpointArn'],
+                                  Attributes={'Enabled': 'true'}
+                              )
+                          return endpoint['EndpointArn']
+
+              # Si no se encontró, crearlo
+              response = sns.create_platform_endpoint(
+                  PlatformApplicationArn=SNS_PLATFORM_ARN,
+                  Token=token
+              )
+              return response['EndpointArn']
+
+          def lambda_handler(event, context):
+              print(f"Evento recibido: {json.dumps(event)}")
+              
+              try:
+                  # 1. Parsear el evento de EventBridge
+                  detail = event['detail']
+                  print(f"detail recibido: {detail}")
+
+                  client_tokens = detail.get('ClientTokens', [])
+                  title = detail.get('Title', 'Notificación Toyota')
+                  body = detail.get('Body', '')
+                  data_params = detail.get('Data', [])
+                  
+                  if not client_tokens:
+                      print("No se recibieron tokens de cliente")
+                      return {
+                          'statusCode': 400,
+                          'body': 'No se recibieron tokens de cliente'
+                      }
+                  
+                  # Convertir array de objetos Param a diccionario
+                  data = {item['paramName']: item['paramValue'] for item in data_params}
+                  
+                  # 2. Configurar cliente SNS
+                  sns = boto3.client('sns')
+                  
+                  # 3. Enviar notificaciones a cada token
+                  results = []
+                  for token in client_tokens:
+                      try:
+                          # Obtener el endpoint ARN para el token
+                          endpoint_arn = get_or_create_endpoint(sns, token)
+
+                          if not endpoint_arn:
+                              raise Exception("No se encontró endpoint SNS para el token")
+
+                          # Construir mensaje para FCM
+                          fcm_message = {
+                              "notification": {
+                                  "title": title,
+                                  "body": body,
+                                  "sound": "default"
+                              },
+                              "data": data
+                          }
+                          
+                          # Mensaje estructurado para SNS
+                          message = {
+                              "default": body,  # Para otros protocolos
+                              "GCM": json.dumps(fcm_message)  # Para FCM
+                          }
+                          print(f"endpoint:/{endpoint_arn}")
+                          
+                          # Publicar en SNS
+                          response = sns.publish(
+                              TargetArn=endpoint_arn,
+                              Message=json.dumps(message),
+                              MessageStructure='json'
+                          )
+                          
+                          results.append({
+                              'token': token,
+                              'message_id': response['MessageId'],
+                              'status': 'success'
+                          })
+                          print(f"Notificación enviada a {token}: {response['MessageId']}")
+                          
+                      except Exception as e:
+                          print(f"Error enviando a token {token}: {str(e)}")
+                          results.append({
+                              'token': token,
+                              'error': str(e),
+                              'status': 'failed'
+                          })
+                  
+                  # 4. Retornar resultados
+                  success_count = sum(1 for r in results if r['status'] == 'success')
+                  
+                  return {
+                      'statusCode': 200,
+                      'body': {
+                          'processed_at': datetime.utcnow().isoformat(),
+                          'total_tokens': len(client_tokens),
+                          'success_count': success_count,
+                          'failed_count': len(client_tokens) - success_count,
+                          'results': results
+                      }
+                  }
+                  
+              except Exception as e:
+                  print(f"Error procesando evento: {str(e)}")
+                  return {
+                      'statusCode': 500,
+                      'body': f"Error procesando evento: {str(e)}"
+                  }
+      Role: !GetAtt NotificationProcessorRole.Arn
+      Layers:
+        - arn:aws:lambda:us-east-1:770693421928:layer:Klayers-p39-PyJWT:3
+        - arn:aws:lambda:us-east-1:770693421928:layer:Klayers-p39-mysql-connector-python:7
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref NotificationTopic
+          DB_HOST: toyota-consola-dev-aurora-cluster.cluster-cvg0kuoes6tq.us-east-1.rds.amazonaws.com
+          DB_NAME: tsfmrefactor
+          DB_PASSWORD: K=Q&Chh7p8c-+68i
+          DB_USER: Admin
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-notification-processor"
+
+  # Rol IAM para la función Lambda
+  NotificationProcessorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${EnvironmentName}-notification-processor-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: NotificationProcessorPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref NotificationTopic
+        - PolicyName: SNSPlatformEndpointPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sns:CreatePlatformEndpoint
+                  - sns:ListEndpointsByPlatformApplication
+                  - sns:SetEndpointAttributes
+                  - sns:Publish
+                Resource:
+                  - arn:aws:sns:us-east-1:529088256480:toyota-consola-dev-push-notification-topic
+                  - arn:aws:sns:us-east-1:529088256480:app/GCM/pushNotificationTFSM
+                  - arn:aws:sns:us-east-1:529088256480:endpoint/GCM/pushNotificationTFSM/*
+
+  # Tópico SNS para notificaciones móviles
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${EnvironmentName}-push-notification-topic"
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-push-notification-topic"
+
+  # # Plataforma de aplicación para Android (FCM)
+  # AndroidPlatformApplication:
+  #   Type: AWS::SNS::PlatformApplication
+  #   Properties:
+  #     Name: !Sub "${EnvironmentName}-android-app"
+  #     Platform: GCM
+  #     Attributes:
+  #       PlatformCredential: !ImportValue "${EnvironmentName}-FCMServerKey"
+
+  # # Plataforma de aplicación para iOS (APNS)
+  # iOSPlatformApplication:
+  #   Type: AWS::SNS::PlatformApplication
+  #   Properties:
+  #     Name: !Sub "${EnvironmentName}-ios-app"
+  #     Platform: APNS
+  #     Attributes:
+  #       PlatformCredential: !ImportValue "${EnvironmentName}-APNSCertificate"
+  #       PlatformPrincipal: !ImportValue "${EnvironmentName}-APNSPrivateKey"
+
+  # Regla de EventBridge para invocar Lambda
+  NotificationEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${EnvironmentName}-notification-rule"
+      EventBusName: !Ref NotificationEventBus
+      EventPattern:
+        source:
+          - "backend.notification"
+        detail-type:
+          - "PushNotification"
+      State: ENABLED
+      Targets:
+        - Id: "NotificationProcessor"
+          Arn: !GetAtt NotificationProcessor.Arn
+
+  # Permiso para que EventBridge invoque Lambda
+  NotificationProcessorPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotificationProcessor
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt NotificationEventRule.Arn
+
+Outputs:
+  EventBusArn:
+    Description: ARN del Event Bus de notificaciones
+    Value: !GetAtt NotificationEventBus.Arn
+    Export:
+      Name: !Sub "${EnvironmentName}-NotificationEventBusArn"
+
+  NotificationProcessorArn:
+    Description: ARN de la función Lambda procesadora
+    Value: !GetAtt NotificationProcessor.Arn
+    Export:
+      Name: !Sub "${EnvironmentName}-NotificationProcessorArn"
+
+  NotificationTopicArn:
+    Description: ARN del tópico SNS para FCM
+    Value: !Ref NotificationTopic
+    Export:
+      Name: !Sub "${EnvironmentName}-NotificationTopicArn"

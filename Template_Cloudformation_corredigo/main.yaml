@@ -1,0 +1,757 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Main stack for Toyota Consola infrastructure
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+    AllowedPattern: ^[a-zA-Z][a-zA-Z0-9-]*$
+    ConstraintDescription: Must begin with a letter and contain only alphanumeric characters and hyphens
+
+  DeploymentStage:
+    Description: Which components to deploy (ALL, NETWORK_ONLY, COMPUTE_ONLY, SECURITY_ONLY, or ALB_ONLY)
+    Type: String
+    Default: ALL
+    AllowedValues:
+      - ALL
+      - NETWORK_ONLY
+      - COMPUTE_ONLY
+      - SECURITY_ONLY
+      - ALB_ONLY
+
+  RollbackOnFailure:
+    Description: Whether to rollback on failure
+    Type: String
+    Default: true
+    AllowedValues:
+      - true
+      - false
+
+  VpcCIDR:
+    Description: The IP range (CIDR notation) for VPC
+    Type: String
+    Default: "10.0.0.0/16"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  PublicSubnet1CIDR:
+    Description: CIDR for public subnet 1
+    Type: String
+    Default: "10.0.0.0/24"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  PublicSubnet2CIDR:
+    Description: CIDR for public subnet 2
+    Type: String
+    Default: "10.0.1.0/24"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  PublicSubnet3CIDR:
+    Description: CIDR for public subnet 3
+    Type: String
+    Default: "10.0.2.0/24"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  PrivateSubnet1CIDR:
+    Description: CIDR for private subnet 1
+    Type: String
+    Default: "10.0.3.0/24"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  PrivateSubnet2CIDR:
+    Description: CIDR for private subnet 2
+    Type: String
+    Default: "10.0.4.0/24"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  PrivateSubnet3CIDR:
+    Description: CIDR for private subnet 3
+    Type: String
+    Default: "10.0.5.0/24"
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: Must be a valid IP CIDR range of the form x.x.x.x/x
+
+  BackendInstanceType:
+    Description: EC2 instance type for backend
+    Type: String
+    Default: t3.large
+    AllowedValues:
+      - t3.medium
+      - t3.large
+      - t3.xlarge
+    ConstraintDescription: Must be a valid EC2 instance type
+
+  FrontendInstanceType:
+    Description: EC2 instance type for frontend
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.small
+      - t3.medium
+      - t3.large
+    ConstraintDescription: Must be a valid EC2 instance type
+
+  BackendMinSize:
+    Description: Minimum number of instances in the Backend Auto Scaling Group
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 10
+
+  BackendMaxSize:
+    Description: Maximum number of instances in the Backend Auto Scaling Group
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 10
+
+  BackendDesiredCapacity:
+    Description: Desired number of instances in the Backend Auto Scaling Group
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 10
+
+  FrontendMinSize:
+    Description: Minimum number of instances in the Frontend Auto Scaling Group
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 10
+
+  FrontendMaxSize:
+    Description: Maximum number of instances in the Frontend Auto Scaling Group
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 10
+
+  FrontendDesiredCapacity:
+    Description: Desired number of instances in the Frontend Auto Scaling Group
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 10
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+  VpcIdApp:
+    Description: VPC de App/EC2/Lambdas (vpc-082ec49363bd3cc47)
+    Type: AWS::EC2::VPC::Id
+
+  PrivateSubnetsApp:
+    Description: Subnets privadas de App/ASG/Lambda (comma-separated)
+    Type: List<AWS::EC2::Subnet::Id>
+
+  AlbSecurityGroupId:
+    Description: SG existente para el ALB (p.ej. sg-0fc230358807c091b)
+    Type: AWS::EC2::SecurityGroup::Id
+
+  AppSecurityGroupId:
+    Description: SG existente para las EC2/Lambdas (p.ej. sg-049548c3004dad0d5)
+    Type: AWS::EC2::SecurityGroup::Id
+
+  InstanceProfileName:
+    Description: Instance Profile existente (para EC2)
+    Type: String
+    Default: tfsmx-cf-consola-profile
+
+  KeyPairName:
+    Description: KeyPair existente para EC2
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: tfsmxsubprod-dne-network-virginia
+
+  KmsEbsArn:
+    Description: KMS para cifrar EBS
+    Type: String
+    Default: arn:aws:kms:us-east-1:805650043665:key/bc65e985-9b11-4159-ba0e-6fb461469f66
+
+  EbsVolumeSizeGiB:
+    Description: Tamaño del volumen raíz (GiB)
+    Type: Number
+    Default: 30
+
+  RedisAuthToken:
+    Description: Token AUTH de Redis (16–128 chars)
+    Type: String
+    NoEcho: true
+    MinLength: 16
+
+  Auth0Domain:
+    Type: String
+    Description: Auth0 DOMAIN (sin https://)
+  Auth0Audience:
+    Type: String
+    Description: Auth0 AUDIENCE
+  DbHost:
+    Type: String
+    Description: Host de MySQL/Aurora
+  DbName:
+    Type: String
+    Description: Nombre de base
+  DbUser:
+    Type: String
+    Description: Usuario de la base
+  DbPassword:
+    Type: String
+    NoEcho: true
+    Description: Password del usuario de la base
+
+Conditions:
+  DeployNetwork:
+    Fn::Or:
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - ALL
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - NETWORK_ONLY
+
+  DeploySecurity:
+    Fn::Or:
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - ALL
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - SECURITY_ONLY
+  DeployCompute:
+    Fn::Or:
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - "ALL"
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - "COMPUTE_ONLY"
+  DeployALB:
+    Fn::Or:
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - "ALL"
+      - Fn::Equals:
+          - Ref: DeploymentStage
+          - "ALB_ONLY"
+  DoRollback:
+    Fn::Equals:
+      - Ref: RollbackOnFailure
+      - "true"
+
+Rules:
+  ValidateCapacities:
+    RuleCondition:
+      Fn::Equals:
+        - Ref: DeploymentStage
+        - "ALL"
+    Assertions:
+      - Assert:
+          Fn::And:
+            - Fn::Not:
+                - Fn::Equals:
+                    - Ref: BackendDesiredCapacity
+                    - "0"
+            - Fn::Not:
+                - Fn::Equals:
+                    - Ref: FrontendDesiredCapacity
+                    - "0"
+            - Fn::And:
+                - Fn::Not:
+                    - Fn::Equals:
+                        - Ref: BackendMinSize
+                        - Ref: BackendMaxSize
+                - Fn::Not:
+                    - Fn::Equals:
+                        - Ref: FrontendMinSize
+                        - Ref: FrontendMaxSize
+        AssertDescription: ASG capacities must be valid (min < max and desired > 0)
+
+Resources:
+  VPCStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployNetwork
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/network/vpc-nat.yaml
+      Parameters:
+        EnvironmentName:
+          Ref: EnvironmentName
+        VpcCIDR:
+          Ref: VpcCIDR
+        PublicSubnet1CIDR:
+          Ref: PublicSubnet1CIDR
+        PublicSubnet2CIDR:
+          Ref: PublicSubnet2CIDR
+        PublicSubnet3CIDR:
+          Ref: PublicSubnet3CIDR
+        PrivateSubnet1CIDR:
+          Ref: PrivateSubnet1CIDR
+        PrivateSubnet2CIDR:
+          Ref: PrivateSubnet2CIDR
+        PrivateSubnet3CIDR:
+          Ref: PrivateSubnet3CIDR
+        ProjectName:
+          Ref: ProjectName
+        TeamName:
+          Ref: TeamName
+        SourceRepo:
+          Ref: SourceRepo
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpc-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  VPCEndpointsStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployNetwork
+    DependsOn: VPCStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/network/vpc-endpoints.yaml
+      Parameters:
+        EnvironmentName:
+          Ref: EnvironmentName
+        ProjectName:
+          Ref: ProjectName
+        TeamName:
+          Ref: TeamName
+        SourceRepo:
+          Ref: SourceRepo
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpc-endpoints-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  WAFStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeploySecurity
+    Properties:
+      TemplateURL: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/security/waf.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        ProjectName: !Ref ProjectName
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-waf-stack
+        - Key: Project
+          Value: !Ref ProjectName
+      TimeoutInMinutes: 30
+
+  LambdaAuthorizerStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeploySecurity
+    Properties:
+      TemplateURL: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/security/lambda-authorizer.yaml
+      Parameters:
+        EnvironmentName:    !Ref EnvironmentName
+        ProjectName:        !Ref ProjectName
+
+        # VPC para Lambda
+        PrivateSubnetsApp:  !Ref PrivateSubnetsApp
+        AppSecurityGroupId: !Ref AppSecurityGroupId
+
+        Auth0Domain:   !Ref Auth0Domain
+        Auth0Audience: !Ref Auth0Audience
+        DbHost:        !Ref DbHost
+        DbName:        !Ref DbName
+        DbUser:        !Ref DbUser
+        DbPassword:    !Ref DbPassword
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-lambda-authorizer-stack
+        - Key: Project
+          Value: !Ref ProjectName
+      TimeoutInMinutes: 30
+
+  ALBStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployALB
+    DependsOn: VPCStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/network/alb.yaml
+      Parameters:
+        EnvironmentName:   !Ref EnvironmentName
+        ProjectName:       !Ref ProjectName
+        TeamName:          !Ref TeamName
+        SourceRepo:        !Ref SourceRepo
+        VpcId:             !Ref VpcIdApp
+        ALBSecurityGroupId: !Ref AlbSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-alb-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  NLBStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    DependsOn: VPCStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/network/nlb.yaml
+      Parameters:
+        EnvironmentName:
+          Ref: EnvironmentName
+        ProjectName:
+          Ref: ProjectName
+        TeamName:
+          Ref: TeamName
+        SourceRepo:
+          Ref: SourceRepo
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-nlb-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  APIGatewayStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    DependsOn:
+      [VPCStack, VPCEndpointsStack, NLBStack, WAFStack, LambdaAuthorizerStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/api/api-gateway.yaml
+      Parameters:
+        EnvironmentName:
+          Ref: EnvironmentName
+        ProjectName:
+          Ref: ProjectName
+        TeamName:
+          Ref: TeamName
+        SourceRepo:
+          Ref: SourceRepo
+        WafAclArn:
+          Fn::GetAtt: [WAFStack, Outputs.WebACLArn]
+        LambdaAuthorizerArn:
+          Fn::GetAtt: [LambdaAuthorizerStack, Outputs.LambdaAuthorizerArn]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-apigw-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  BackendStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    DependsOn: [VPCStack, NLBStack, APIGatewayStack, ALBStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/compute/ec2-backend.yaml
+      Parameters:
+        EnvironmentName:     !Ref EnvironmentName
+        InstanceType:        !Ref BackendInstanceType
+        MinSize:             !Ref BackendMinSize
+        MaxSize:             !Ref BackendMaxSize
+        DesiredCapacity:     !Ref BackendDesiredCapacity
+        ProjectName:         !Ref ProjectName
+        TeamName:            !Ref TeamName
+        SourceRepo:          !Ref SourceRepo
+
+        # compute/ec2-asg.yaml
+        PrivateSubnetsApp:   !Ref PrivateSubnetsApp
+        AppSecurityGroupId:  !Ref AppSecurityGroupId
+        InstanceProfileName: !Ref InstanceProfileName
+        KeyPairName:         !Ref KeyPairName
+        KmsEbsArn:           !Ref KmsEbsArn
+        EbsVolumeSizeGiB:    !Ref EbsVolumeSizeGiB
+
+        AppTargetGroupArn:
+          Fn::GetAtt: [ALBStack, Outputs.FrontendTargetGroupArn]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-backend-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  RDSStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    DependsOn: [VPCStack, BackendStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/storage/rds.yaml
+      Parameters:
+        EnvironmentName:
+          Ref: EnvironmentName
+        ProjectName:
+          Ref: ProjectName
+        TeamName:
+          Ref: TeamName
+        SourceRepo:
+          Ref: SourceRepo
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-rds-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 60
+
+  ElastiCacheStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    DependsOn: BackendStack
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/storage/elasticache.yaml
+      Parameters:
+        EnvironmentName:     !Ref EnvironmentName
+        ProjectName:         !Ref ProjectName
+        TeamName:            !Ref TeamName
+        SourceRepo:          !Ref SourceRepo
+
+        # storage/elasticache.yaml
+        VpcIdApp:            !Ref VpcIdApp
+        PrivateSubnetsApp:   !Ref PrivateSubnetsApp
+        AppSecurityGroupId:  !Ref AppSecurityGroupId
+        RedisAuthToken:      !Ref RedisAuthToken
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-elasticache-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  FrontendStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    DependsOn: [VPCStack, ALBStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/compute/ec2-frontend.yaml
+      Parameters:
+        EnvironmentName:
+          Ref: EnvironmentName
+        InstanceType:
+          Ref: FrontendInstanceType
+        MinSize:
+          Ref: FrontendMinSize
+        MaxSize:
+          Ref: FrontendMaxSize
+        DesiredCapacity:
+          Ref: FrontendDesiredCapacity
+        ProjectName:
+          Ref: ProjectName
+        TeamName:
+          Ref: TeamName
+        SourceRepo:
+          Ref: SourceRepo
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-frontend-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 30
+
+  S3FrontendStaticStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployCompute
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/cdn/s3.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-s3-frontend-static-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 10
+
+  WAFCloudFrontStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeploySecurity
+    DependsOn: [S3FrontendStaticStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/cdn/waf-cloudfront.yaml
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-waf-cloudfront-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 10
+
+  CloudFrontStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployALB
+    DependsOn: [S3FrontendStaticStack, ALBStack, WAFCloudFrontStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/cdn/cloudfront.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        ALBEndpoint:
+          Fn::GetAtt: [ALBStack, Outputs.ApplicationLoadBalancerDNS]
+        WAFWebACLArn:
+          Fn::GetAtt: [WAFCloudFrontStack, Outputs.WAFCloudFrontWebACLArn]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-cloudfront-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 20
+
+  EventsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/events/events.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-events-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 10
+
+  WAFFrontendStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeploySecurity
+    DependsOn: [ALBStack]
+    Properties:
+      TemplateURL:
+        Fn::Sub: https://tfsmx-cf-template-consola-utilities.s3.us-east-1.amazonaws.com/cdn/waf-alb.yaml
+      Parameters:
+        ALBArn:
+          Fn::GetAtt: [ALBStack, Outputs.ApplicationLoadBalancerArn]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-waf-frontend-stack
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+      TimeoutInMinutes: 10
+
+Outputs:
+  StackStatus:
+    Description: Status of the main stack deployment
+    Value:
+      Fn::If:
+        - DeployNetwork
+        - Fn::GetAtt: [VPCStack, Outputs.VPCId]
+        - "Network stack not deployed"
+
+  FrontendLoadBalancerDNS:
+    Description: DNS name of the Frontend Application Load Balancer
+    Condition: DeployALB
+    Value:
+      Fn::GetAtt: [ALBStack, Outputs.ApplicationLoadBalancerDNS]
+
+  BackendLoadBalancerDNS:
+    Description: DNS name of the Backend Network Load Balancer
+    Condition: DeployCompute
+    Value:
+      Fn::GetAtt: [NLBStack, Outputs.NetworkLoadBalancerDNS]
+
+  FrontendURL:
+    Description: URL of the Frontend Application
+    Condition: DeployALB
+    Value:
+      Fn::Sub: http://${ALBStack.Outputs.ApplicationLoadBalancerDNS}
+
+  DeploymentInfo:
+    Description: Information about what was deployed
+    Value:
+      Fn::Sub:
+        - |
+          Deployment Stage: ${Stage}
+          Environment: ${Env}
+          Network Deployed: ${Net}
+          Compute Deployed: ${Comp}
+          Frontend ALB Deployed: ${Alb}
+          Backend NLB Deployed: ${Nlb}
+        - Stage:
+            Ref: DeploymentStage
+          Env:
+            Ref: EnvironmentName
+          Net:
+            Fn::If: [DeployNetwork, "Yes", "No"]
+          Comp:
+            Fn::If: [DeployCompute, "Yes", "No"]
+          Alb:
+            Fn::If: [DeployALB, "Yes", "No"]
+          Nlb:
+            Fn::If: [DeployCompute, "Yes", "No"]

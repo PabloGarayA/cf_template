@@ -1,0 +1,329 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Frontend EC2 instances with Launch Template
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: toyota-consola-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: Toyota-Consola
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: cf-ia-tfsm-consoleadmin-iac.git
+
+  InstanceType:
+    Description: EC2 instance type for frontend
+    Type: String
+    Default: t3.medium
+
+  ImageId:
+    Description: AMI ID for Amazon Linux 2
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+
+  MinSize:
+    Description: Minimum number of instances in ASG
+    Type: Number
+    Default: 2
+
+  MaxSize:
+    Description: Maximum number of instances in ASG
+    Type: Number
+    Default: 4
+
+  DesiredCapacity:
+    Description: Desired number of instances in ASG
+    Type: Number
+    Default: 2
+
+  ScaleUpThreshold:
+    Description: CPU utilization threshold for scaling up
+    Type: Number
+    Default: 70
+
+  ScaleDownThreshold:
+    Description: CPU utilization threshold for scaling down
+    Type: Number
+    Default: 30
+
+Resources:
+  EC2RoleFrontend:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/service-role/AWSCodeDeployRole
+        - arn:aws:iam::aws:policy/CloudWatchFullAccessV2
+      Policies:
+        - PolicyName: S3ArtifactsAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:ListBucket
+                Resource:
+                  - !Sub arn:aws:s3:::toyota-consola-artifacts-${AWS::Region}-${AWS::AccountId}
+                  - !Sub arn:aws:s3:::toyota-consola-artifacts-${AWS::Region}-${AWS::AccountId}/*
+        - PolicyName: SecretsManagerAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - arn:aws:secretsmanager:us-east-1:529088256480:secret:frontend_secrets_tfsm-zjcTfE
+      Path: /
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-frontend-instance-role
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  EC2InstanceProfileFrontend:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Path: /
+      Roles:
+        - !Ref EC2RoleFrontend
+
+  LaunchTemplateFrontend:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref EC2InstanceProfileFrontend
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Update system
+            yum update -y
+
+            exec > >(tee /var/log/user-data.log | logger -t user-data -s 2>/dev/console) 2>&1
+
+            echo "=== INICIO DE BOOTSTRAP ==="
+
+            # Instala CloudWatch Agent
+            yum install -y amazon-cloudwatch-agent
+
+            # Crea configuración de CloudWatch Agent para subir /var/log/user-data.log
+            cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+            {
+              "logs": {
+                "logs_collected": {
+                  "files": {
+                    "collect_list": [
+                      {
+                        "file_path": "/var/log/user-data.log",
+                        "log_group_name": "/ec2/user-data-logs",
+                        "log_stream_name": "${EnvironmentName}-frontend-{instance_id}",
+                        "timestamp_format": "%Y-%m-%d %H:%M:%S"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            EOF
+
+            # Inicia el agente con la configuración local
+            /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+              -a fetch-config -m ec2 \
+              -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s
+
+            echo "=== FIN DE BOOTSTRAP ==="
+
+            # Install CodeDeploy Agent
+            yum install -y ruby wget
+            cd /home/ec2-user
+            wget https://aws-codedeploy-${AWS::Region}.s3.amazonaws.com/latest/install
+            chmod +x ./install
+            ./install auto
+            systemctl enable codedeploy-agent
+            systemctl start codedeploy-agent
+
+            # Install SSM agent
+            yum install -y amazon-ssm-agent
+            systemctl enable amazon-ssm-agent
+            systemctl start amazon-ssm-agent
+
+            # Install .NET SDK 8.0
+            echo "Instalando .NET SDK 8.0 con dotnet-install.sh..."
+            curl -SL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+            chmod +x dotnet-install.sh
+            ./dotnet-install.sh --channel 8.0 --install-dir /usr/share/dotnet
+            ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet
+
+            # Install Nginx
+            amazon-linux-extras enable nginx1
+            yum install -y nginx
+
+            # Create a simple hello world page
+            cat > /usr/share/nginx/html/index.html << 'EOL'
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <title>Toyota Consola - Frontend</title>
+                <style>
+                    body {
+                        font-family: Arial, sans-serif;
+                        display: flex;
+                        justify-content: center;
+                        align-items: center;
+                        height: 100vh;
+                        margin: 0;
+                        background-color: #f0f0f0;
+                    }
+                    .container {
+                        text-align: center;
+                        padding: 20px;
+                        background-color: white;
+                        border-radius: 8px;
+                        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+                    }
+                    h1 { color: #333; }
+                </style>
+            </head>
+            <body>
+                <div class="container">
+                    <h1>Hello from Toyota Consola Frontend!</h1>
+                    <p>Frontend server is running successfully.</p>
+                </div>
+            </body>
+            </html>
+            EOL
+
+            # Configure Nginx
+            cat > /etc/nginx/conf.d/frontend.conf << 'EOL'
+            server {
+                listen 80;
+                server_name _;
+
+                location / {
+                    root /usr/share/nginx/html;
+                    index index.html;
+                }
+            }
+            EOL
+
+            # Start Nginx
+            systemctl enable nginx
+            systemctl start nginx
+
+        SecurityGroupIds:
+          - !Ref FrontendSecurityGroup
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-frontend-instance
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+
+  FrontendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Frontend instances
+      VpcId:
+        Fn::ImportValue: !Sub ${EnvironmentName}-VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId:
+            Fn::ImportValue: !Sub ${EnvironmentName}-ALB-SG
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-frontend-sg
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Team
+          Value: !Ref TeamName
+        - Key: Source
+          Value: !Ref SourceRepo
+
+  FrontendASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub ${EnvironmentName}-frontend-asg
+      HealthCheckGracePeriod: 300
+      HealthCheckType: ELB
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplateFrontend
+        Version: !GetAtt LaunchTemplateFrontend.LatestVersionNumber
+      MaxSize: !Ref MaxSize
+      MinSize: !Ref MinSize
+      DesiredCapacity: !Ref DesiredCapacity
+      TargetGroupARNs:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-FRONTEND-TG-ARN
+      VPCZoneIdentifier:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-2
+        - Fn::ImportValue: !Sub ${EnvironmentName}-PRIVATE-SUBNET-3
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-frontend
+          PropagateAtLaunch: true
+        - Key: Project
+          Value: !Ref ProjectName
+          PropagateAtLaunch: true
+        - Key: Team
+          Value: !Ref TeamName
+          PropagateAtLaunch: true
+        - Key: Source
+          Value: !Ref SourceRepo
+          PropagateAtLaunch: true
+
+  CPUScaleUpPolicyFrontend:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref FrontendASG
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: !Ref ScaleUpThreshold
+
+Outputs:
+  AutoScalingGroupName:
+    Description: Name of the Auto Scaling Group
+    Value: !Ref FrontendASG
+    Export:
+      Name: !Sub ${EnvironmentName}-FRONTEND-ASG-NAME
+
+  FrontendSecurityGroupId:
+    Description: Security Group ID for Frontend EC2 instances
+    Value: !Ref FrontendSecurityGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-FRONTEND-EC2-SG

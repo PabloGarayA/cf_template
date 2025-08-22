@@ -1,0 +1,206 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: EC2 instances with Launch Template (IMDSv2, EBS KMS), Session Manager, CodeDeploy agent and .NET Core. Uses existing SG and Instance Profile.
+
+Parameters:
+  EnvironmentName:
+    Description: Environment name
+    Type: String
+    Default: tripp-dev
+
+  ProjectName:
+    Description: Project name for resource tagging
+    Type: String
+    Default: tripp-dev
+
+  TeamName:
+    Description: Team name for resource tagging
+    Type: String
+    Default: DevOps
+
+  SourceRepo:
+    Description: Source repository for resource tagging
+    Type: String
+    Default: tripp-dev.git
+
+  InstanceType:
+    Description: EC2 instance type
+    Type: String
+    Default: t3.micro
+
+  ImageId:
+    Description: AMI ID for Amazon Linux 2 (SSM param)
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+
+  MinSize:
+    Description: Minimum number of instances in ASG
+    Type: Number
+    Default: 2
+
+  MaxSize:
+    Description: Maximum number of instances in ASG
+    Type: Number
+    Default: 4
+
+  DesiredCapacity:
+    Description: Desired number of instances in ASG
+    Type: Number
+    Default: 2
+
+  ScaleUpThreshold:
+    Description: CPU utilization target for scaling (TargetTracking)
+    Type: Number
+    Default: 70
+
+  ScaleDownThreshold:
+    Description: (Not used; keeping for compatibility)
+    Type: Number
+    Default: 30
+
+  PrivateSubnetsApp:
+    Description: Private subnets for ASG (comma-separated)
+    Type: List<AWS::EC2::Subnet::Id>
+
+  AppSecurityGroupId:
+    Description: Existing Security Group for EC2 instances
+    Type: AWS::EC2::SecurityGroup::Id
+
+  InstanceProfileName:
+    Description: Existing Instance Profile name (e.g., tfsmx-cf-consola-profile)
+    Type: String
+    Default: tfsmx-cf-consola-profile
+
+  KeyPairName:
+    Description: Existing EC2 KeyPair to attach
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: tfsmxsubprod-dne-network-virginia
+
+  KmsEbsArn:
+    Description: KMS key for EBS encryption
+    Type: String
+    Default: arn:aws:kms:us-east-1:805650043665:key/bc65e985-9b11-4159-ba0e-6fb461469f66
+
+  EbsVolumeSizeGiB:
+    Description: Root EBS volume size (GiB)
+    Type: Number
+    Default: 30
+
+  AppTargetGroupArn:
+    Description: Target Group ARN from ALB stack to register instances
+    Type: String
+
+Resources:
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub ${EnvironmentName}-lt
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyPairName
+        IamInstanceProfile:
+          Name: !Ref InstanceProfileName
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: false
+            Groups: [ !Ref AppSecurityGroupId ]
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: !Ref EbsVolumeSizeGiB
+              VolumeType: gp3
+              Encrypted: true
+              KmsKeyId: !Ref KmsEbsArn
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Update system
+            yum update -y
+
+            # Install CodeDeploy Agent
+            yum install -y ruby wget
+            cd /home/ec2-user
+            wget https://aws-codedeploy-${AWS::Region}.s3.amazonaws.com/latest/install
+            chmod +x ./install
+            ./install auto
+
+            # Install .NET Core (SDK 6)
+            rpm -Uvh https://packages.microsoft.com/config/centos/7/packages-microsoft-prod.rpm
+            yum install -y dotnet-sdk-6.0
+
+            # Ensure SSM agent (usually preinstalled on AL2)
+            yum install -y amazon-ssm-agent || true
+            systemctl enable amazon-ssm-agent
+            systemctl start amazon-ssm-agent
+
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-app-instance
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+          - ResourceType: volume
+            Tags:
+              - Key: Name
+                Value: !Sub ${EnvironmentName}-app-volume
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: Team
+                Value: !Ref TeamName
+              - Key: Source
+                Value: !Ref SourceRepo
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub ${EnvironmentName}-asg
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: !Ref MinSize
+      MaxSize: !Ref MaxSize
+      DesiredCapacity: !Ref DesiredCapacity
+      VPCZoneIdentifier: !Ref PrivateSubnetsApp
+      TargetGroupARNs:
+        - !Ref AppTargetGroupArn
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 120
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-asg-instance
+          PropagateAtLaunch: true
+        - Key: Project
+          Value: !Ref ProjectName
+          PropagateAtLaunch: true
+        - Key: Team
+          Value: !Ref TeamName
+          PropagateAtLaunch: true
+        - Key: Source
+          Value: !Ref SourceRepo
+          PropagateAtLaunch: true
+
+  CPUScaleUpPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: !Ref ScaleUpThreshold
+
+Outputs:
+  AutoScalingGroupName:
+    Description: Name of Auto Scaling Group
+    Value: !Ref AutoScalingGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-ASG-NAME
